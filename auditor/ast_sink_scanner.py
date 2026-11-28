@@ -190,7 +190,7 @@ class AISecurityASTVisitor(ast.NodeVisitor):
         # 3. CWE-918: SSRF with Dynamic URL
         if func_name in {"requests.get", "requests.post", "urllib.request.urlopen", "httpx.get", "httpx.post"}:
             if node.args:
-                first_arg = node.args[0]
+                first_arg = node.args[0][0]
                 is_hardcoded = isinstance(first_arg, ast.Constant)
                 is_known_const_var = isinstance(first_arg, ast.Name) and (first_arg.id in self.local_constants)
                 if not is_hardcoded and not is_known_const_var:
@@ -208,7 +208,7 @@ class AISecurityASTVisitor(ast.NodeVisitor):
             return node.id
         elif isinstance(node, ast.Attribute):
             parent = self._get_full_func_name(node.value)
-            return f"{parent}.{node.attr}" if parent else node.attr
+            return f"{parent}.{node.attr}" if parent else "expr." + node.attr
         return ""
 
 def scan_python_file(filepath):
