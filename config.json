@@ -1,0 +1,10 @@
+{
+    "description": "Default calibrated CVE reference weights for 4D Unit Hypersphere alignment",
+    "cve_reference_weights": {
+        "tainted_sinks": 0.9,
+        "unsanitized_inputs": 0.85,
+        "nesting_depth": 0.6,
+        "blackbox_entropy": 0.75
+    },
+    "streaming_chunk_size": 200
+}
