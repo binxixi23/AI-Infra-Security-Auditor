@@ -1,0 +1,43 @@
+mkdir .github\workflows
+powershell -command "@'
+name: AI Security Auditor CI
+
+on: [push, pull_request]
+
+jobs:
+  self-audit-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run self-audit on codebase
+        run: python run_audit.py --target .
+
+      - name: Verify Sanitizer & Taint Tracking Engine
+        run: |
+          python -c "
+          import tempfile
+          from auditor.ast_sink_scanner import scan_python_file
+          sample = '''
+          import requests
+          def fetch_unsafe(user_url):
+              target = user_url + '/api'
+              return requests.get(target)
+          def fetch_safe(user_url):
+              validate_url(user_url)
+              return requests.get(user_url)
+          '''
+          with tempfile.NamedTemporaryFile(suffix='.py', mode='w', delete=False) as f:
+              f.write(sample)
+              fname = f.name
+          res = scan_python_file(fname)
+          assert len(res) == 1 and 'TAINTED' in res[0]['severity'], f'Unexpected result: {res}'
+          print('Sanitizer & Taint Propagation Unit Test PASSED!')
+          "
+'@ | Out-File -FilePath .github\workflows\ci_audit.yml -Encoding utf8"

@@ -1,47 +1,87 @@
+
 import ast
 
 class AISecurityASTVisitor(ast.NodeVisitor):
     """
-    Bộ phân tích tĩnh AST tích hợp:
-    1. Constant Propagation: Bỏ qua các biến được gán chuỗi hằng cố định.
-    2. Parameter & Attribute Taint Tracking: Đánh dấu mức độ ưu tiên cao khi
-       dữ liệu nguy hiểm đi trực tiếp từ tham số hàm hoặc thuộc tính `self.*`.
+    Static AST Security Analyzer with:
+    1. Constant Propagation: Ignores hardcoded string constants.
+    2. Taint Propagation: Tracks untrusted parameters and self.* attributes across local assignments.
+    3. Sanitizer Awareness: Suppresses false positives when tainted variables pass through validation guards.
     """
+
+    SANITIZER_KEYWORDS = {
+        "validate", "sanitize", "escape", "verify", "check_url",
+        "is_safe", "allowlist", "whitelist", "ip_address", "parse_url"
+    }
+
     def __init__(self, filename, source_lines):
         self.filename = filename
         self.source_lines = source_lines
         self.findings = []
         self.local_constants = {}
-        self.current_func_params = set()
+        self.tainted_vars = {}
+        self.sanitized_vars = set()
 
     def visit_FunctionDef(self, node):
-        # Lưu lại danh sách các tham số đầu vào của hàm hiện tại (Source)
-        prev_params = self.current_func_params
         prev_consts = self.local_constants.copy()
+        prev_tainted = self.tainted_vars.copy()
+        prev_sanitized = self.sanitized_vars.copy()
 
-        self.current_func_params = {
-            arg.arg for arg in node.args.args if arg.arg not in {"self", "cls"}
+        self.local_constants = {}
+        self.tainted_vars = {
+            arg.arg: f"parameter `{arg.arg}`"
+            for arg in node.args.args
+            if arg.arg not in {"self", "cls"}
         }
+        self.sanitized_vars = set()
+
         self.generic_visit(node)
 
-        # Khôi phục ngữ cảnh sau khi duyệt xong hàm
-        self.current_func_params = prev_params
         self.local_constants = prev_consts
+        self.tainted_vars = prev_tainted
+        self.sanitized_vars = prev_sanitized
 
     def visit_Assign(self, node):
+        # 1. Track hardcoded string constants
         if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     self.local_constants[target.id] = node.value.value
+                    self.tainted_vars.pop(target.id, None)
+            self.generic_visit(node)
+            return
+
+        # 2. Check if assigned via a sanitizer function call
+        if isinstance(node.value, ast.Call):
+            call_name = self._get_full_func_name(node.value.func).lower()
+            if any(k in call_name for k in self.SANITIZER_KEYWORDS):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self.sanitized_vars.add(target.id)
+                        self.tainted_vars.pop(target.id, None)
+                self.generic_visit(node)
+                return
+
+        # 3. Propagate taint if RHS references an untrusted variable
+        is_tainted, source_desc = self._inspect_taint(node.value)
+        if is_tainted:
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id not in self.sanitized_vars:
+                    self.tainted_vars[target.id] = source_desc
+
         self.generic_visit(node)
 
-    def _is_tainted_from_input(self, ast_node):
-        """Kiểm tra xem biểu thức truyền vào Sink có chứa tham số hàm hoặc thuộc tính self.* không"""
+    def _inspect_taint(self, ast_node):
         for subnode in ast.walk(ast_node):
-            if isinstance(subnode, ast.Name) and subnode.id in self.current_func_params:
-                return True, f"parameter `{subnode.id}`"
+            if isinstance(subnode, ast.Name):
+                if subnode.id in self.sanitized_vars:
+                    continue
+                if subnode.id in self.tainted_vars:
+                    return True, self.tainted_vars[subnode.id]
             if isinstance(subnode, ast.Attribute) and isinstance(subnode.value, ast.Name) and subnode.value.id == "self":
-                return True, f"attribute `self.{subnode.attr}`"
+                attr_key = f"self.{subnode.attr}"
+                if attr_key not in self.sanitized_vars:
+                    return True, f"attribute `{attr_key}`"
         return False, None
 
     def _add_finding(self, node, cwe_id, base_severity, title, remediation, arg_nodes=None):
@@ -51,10 +91,16 @@ class AISecurityASTVisitor(ast.NodeVisitor):
         if "do not open security advisories" in context_block or "nosec" in context_block:
             return
 
+        # Check if any argument was explicitly marked sanitized in this scope
+        if arg_nodes:
+            for arg in arg_nodes:
+                if isinstance(arg, ast.Name) and arg.id in self.sanitized_vars:
+                    return
+
         taint_source = None
         if arg_nodes:
             for arg in arg_nodes:
-                is_tainted, src_name = self._is_tainted_from_input(arg)
+                is_tainted, src_name = self._inspect_taint(arg)
                 if is_tainted:
                     taint_source = src_name
                     break
@@ -73,6 +119,16 @@ class AISecurityASTVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node):
         func_name = self._get_full_func_name(node.func)
+
+        # Detect standalone sanitizer guard calls (e.g., validate_url(target_url))
+        lower_name = func_name.lower()
+        if any(k in lower_name for k in self.SANITIZER_KEYWORDS):
+            for arg in node.args:
+                if isinstance(arg, ast.Name):
+                    self.sanitized_vars.add(arg.id)
+                    self.tainted_vars.pop(arg.id, None)
+                elif isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name) and arg.value.id == "self":
+                    self.sanitized_vars.add(f"self.{arg.attr}")
 
         # 1. CWE-502: Unsafe Deserialization
         if func_name in {"pickle.loads", "pickle.load", "dill.loads", "dill.load", "joblib.load"}:
@@ -166,3 +222,4 @@ def scan_python_file(filepath):
         return visitor.findings
     except (SyntaxError, UnicodeDecodeError):
         return []
+
