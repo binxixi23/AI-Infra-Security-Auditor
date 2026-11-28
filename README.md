@@ -1,4 +1,4 @@
-powershell -command "@'
+
 # AI-Infra-Security-Auditor
 
 A deterministic Static Application Security Testing (SAST) & Mathematical Risk Scoring engine engineered to audit open-source AI/ML frameworks, multi-agent orchestrators, and RAG pipelines.
@@ -22,4 +22,4 @@ python run_audit.py --target ./path_to_ai_repo > audit_report.md
 # Include unit/integration test suites in the scan
 python run_audit.py --target ./path_to_ai_repo --include-tests
 ```
-'@ | Out-File -FilePath README.md -Encoding utf8"
+
