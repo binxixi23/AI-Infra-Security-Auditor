@@ -16,6 +16,3 @@ python run_audit.py --target ./path_to_ai_repo --include-tests
 python run_audit.py --target . --rollback-config
 ```
 
-git add .
-git commit -m "Update README for v3.0 Cross-File Call Graph and Safe Config Rollback"
-git push
